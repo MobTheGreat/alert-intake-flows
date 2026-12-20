@@ -388,7 +388,7 @@ def daily_report(cfg):
         "If_failed": fail_if("For_each_unit", ["Result"]),
     }
     trigger = {"Every_morning": {"type": "Recurrence", "recurrence": {
-        "frequency": "Day", "interval": 1, "schedule": {"hours": ["7"], "minutes": [5]}, "timeZone": cfg["timeZone"]}}}
+        "frequency": "Day", "interval": 1, "schedule": {"hours": ["6"], "minutes": [40]}, "timeZone": cfg["timeZone"]}}}
     return A.definition(trigger, actions)
 
 
@@ -436,7 +436,7 @@ def answers_summary(cfg):
         "If_failed": fail_if("Send_summary", ["Result"]),
     }
     trigger = {"Every_morning": {"type": "Recurrence", "recurrence": {
-        "frequency": "Day", "interval": 1, "schedule": {"hours": ["7"], "minutes": [20]}, "timeZone": cfg["timeZone"]}}}
+        "frequency": "Day", "interval": 1, "schedule": {"hours": ["7"], "minutes": [10]}, "timeZone": cfg["timeZone"]}}}
     return A.definition(trigger, actions)
 
 
@@ -477,7 +477,7 @@ def health_check(cfg):
         "Result": A.compose({"checks": "@variables('Checks')", "problems": f"@{n}"}, A.after("Send_health")),
     }
     trigger = {"Every_morning": {"type": "Recurrence", "recurrence": {
-        "frequency": "Day", "interval": 1, "schedule": {"hours": ["7"], "minutes": [30]}, "timeZone": cfg["timeZone"]}}}
+        "frequency": "Day", "interval": 1, "schedule": {"hours": ["7"], "minutes": [25]}, "timeZone": cfg["timeZone"]}}}
     return A.definition(trigger, actions)
 
 
@@ -701,12 +701,12 @@ def integrity_audit(cfg):
         "If_failed": fail_if("For_each_unit", ["Result"]),
     }
     trigger = {"Every_morning": {"type": "Recurrence", "recurrence": {
-        "frequency": "Day", "interval": 1, "schedule": {"hours": ["5"], "minutes": [40]}, "timeZone": cfg["timeZone"]}}}
+        "frequency": "Day", "interval": 1, "schedule": {"hours": ["4"], "minutes": [20]}, "timeZone": cfg["timeZone"]}}}
     return A.definition(trigger, actions)
 
 
 def weekly_report(cfg):
-    """Every Sunday evening: the week's alerts counted by rule, with how they were answered. Each unit gets its own
+    """Every Saturday evening: the week's alerts counted by rule, with how they were answered. Each unit gets its own
     rules. The team that owns the alerts gets every unit's, to see which rules are mostly false positives and need
     tuning."""
     unit, it, rule = "items('For_each_unit')", "item()", "items('For_each_rule')"
@@ -798,17 +798,17 @@ def weekly_report(cfg):
                              "problems": "@variables('Problems')"}, A.after("Health_write")),
         "If_failed": fail_if("Send_full_report", ["Result"]),
     }
-    trigger = {"Every_Sunday_evening": {"type": "Recurrence", "recurrence": {
-        "frequency": "Week", "interval": 1, "schedule": {"weekDays": ["Sunday"], "hours": ["20"], "minutes": [0]},
+    trigger = {"Every_Saturday_evening": {"type": "Recurrence", "recurrence": {
+        "frequency": "Week", "interval": 1, "schedule": {"weekDays": ["Saturday"], "hours": ["18"], "minutes": [30]},
         "timeZone": cfg["timeZone"]}}}
     return A.definition(trigger, actions)
 
 
 def shift_email(cfg):
-    """At 15:00 and 23:00: every alert new since the last shift email, from every unit, to the team on shift. It is
+    """At 13:30 and 21:30: every alert new since the last shift email, from every unit, to the team on shift. It is
     sent even when there is nothing new, so an email that does not come is itself a sign that something is wrong."""
     unit, it = "items('For_each_unit')", "item()"
-    # the 15:00 email looks back to 23:00 (16 hours), the 23:00 email to 15:00 (8 hours)
+    # the 13:30 email looks back to 21:30 (16 hours), the 21:30 email to 13:30 (8 hours)
     hours = "if(less(int(" + local_now("HH") + "),19),16,8)"
     n = "length(variables('Rows'))"
     body = ("concat('<p>',if(equals({n},0),'No new alerts',concat(string({n}),' new alert(s)')),' from ',"
@@ -849,8 +849,8 @@ def shift_email(cfg):
         "Result": A.compose({"alerts": f"@{n}", "from": "@outputs('Window')?['from']"}, A.after("Health_write")),
         "If_failed": fail_if("Send_shift_email", ["Result"]),
     }
-    trigger = {"At_15_and_23": {"type": "Recurrence", "recurrence": {
-        "frequency": "Day", "interval": 1, "schedule": {"hours": ["15", "23"], "minutes": [0]},
+    trigger = {"At_13_30_and_21_30": {"type": "Recurrence", "recurrence": {
+        "frequency": "Day", "interval": 1, "schedule": {"hours": ["13", "21"], "minutes": [30]},
         "timeZone": cfg["timeZone"]}}}
     return A.definition(trigger, actions)
 

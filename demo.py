@@ -132,7 +132,7 @@ def monitoring_page(m, weekly, audit, teams_post):
             + html.escape(teams_post["channel"]) + "</div></div><div class=\"mailbody\">" + teams_post["message"]
             + "</div></div>")
     body = ("<div class=\"cols\"><div><h2>Weekly report: every unit by rule, for tuning</h2>" + email_box(full)
-            + "<h2>Shift email at 23:00, sent even with nothing new</h2>" + email_box(m["shift_23"]["sent"][0])
+            + "<h2>Shift email at 21:30, sent even with nothing new</h2>" + email_box(m["shift_2130"]["sent"][0])
             + "</div><div><h2>Integrity audit email, sent only when something is found</h2>"
             + email_box(audit["sent"][0]) + "<h2>Health check, posted to Teams because email was down</h2>" + post
             + "</div></div>")
@@ -152,12 +152,12 @@ def main():
     sample_day_page(wb, results)
     report_page(morning, setup_email(built))
     weekly = scenarios.run_flow(built["weekly_report"], morning["workbook"], sharepoint=copy.deepcopy(morning["site"]),
-                                now="2026-03-08T20:00:00Z")
+                                now="2026-03-07T18:30:00Z")
     # the same morning with four things planted that should not be there, then a mail outage
     wb, sp = scenarios.planted()
-    audit = scenarios.run_flow(built["integrity_audit"], wb, sharepoint=sp, now="2026-03-04T05:40:00Z")
+    audit = scenarios.run_flow(built["integrity_audit"], wb, sharepoint=sp, now="2026-03-04T04:20:00Z")
     down = scenarios.run_flow(built["health_check"], morning["workbook"], sharepoint=morning["site"],
-                              now="2026-03-03T07:30:00Z", mail_down=True)
+                              now="2026-03-03T07:25:00Z", mail_down=True)
     monitoring_page(morning, weekly, audit, down["posted"][0])
     bad = sum(not c["ok"] for s in done for c in s.checks) + len(static_problems)
     print(f"{len(done)} scenarios, {sum(len(s.checks) for s in done)} checks, {bad} problems. Pages are in demo_output/")

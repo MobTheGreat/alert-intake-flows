@@ -14,8 +14,8 @@ Power Automate flows that turn alert emails into spreadsheet rows, report them t
 - **Backlog check** runs every two hours. It reads the mailbox again, works out the rows the same way, and adds any row that is missing. It covers an intake run that failed or never started.
 - **Daily report** runs every morning. It emails each unit its alerts of the last 24 hours and adds each alert to that unit's answer list in SharePoint, where a person answers it. Who gets each email comes from a recipients list.
 - **Answers summary** runs every morning. It emails the team that owns the alerts how many each unit has answered and where the oldest open one is.
-- **Weekly report** runs every Sunday evening. It counts the week's alerts by rule and by answer. Each unit gets its own rules, and the owning team gets every unit's, to find rules that are mostly false positives and need tuning.
-- **Shift email** runs at 15:00 and 23:00. It sends the team on shift every alert that is new since the last shift email, from every unit. It is sent even when nothing is new.
+- **Weekly report** runs every Saturday evening. It counts the week's alerts by rule and by answer. Each unit gets its own rules, and the owning team gets every unit's, to find rules that are mostly false positives and need tuning.
+- **Shift email** runs at 13:30 and 21:30. It sends the team on shift every alert that is new since the last shift email, from every unit. It is sent even when nothing is new.
 - **Integrity audit** runs every morning before the reports. It reads every table and answer list and counts duplicates, rows nobody could read, rows with no rule, and times that are not times. It emails only when it finds something.
 - **Health check** runs every morning. Each scheduled flow writes one row about its last run in a flow health list. The health check reads those rows and sends one email that says whether every flow ran on time and how it ended.
 - **List setup** is run by hand. It makes every SharePoint list the flows use if it is missing, makes each one private, and gives each unit's people on the recipients list access to that unit's answer list and nobody else's. People taken off the recipients list lose access. Running it again changes nothing that is already right.
@@ -78,9 +78,9 @@ flowchart TD
     U --> T
     T --> V[Answers summary: every morning]
     V --> W[Email: answered and open per unit]
-    T --> WR[Weekly report: Sunday evening]
+    T --> WR[Weekly report: Saturday evening]
     WR --> WE[Emails: alerts by rule and answer, per unit and for all units]
-    K --> SH[Shift email: 15:00 and 23:00]
+    K --> SH[Shift email: 13:30 and 21:30]
     SH --> SE[Email: alerts new since the last shift email]
     K --> IA[Integrity audit: every morning]
     T --> IA
