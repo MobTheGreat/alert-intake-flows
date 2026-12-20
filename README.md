@@ -2,7 +2,7 @@
 
 Power Automate flows that turn alert emails into spreadsheet rows, report them to each unit, track the answers in SharePoint lists, and watch their own health. They are built from Python and tested offline before they are imported.
 
-> This is a cleaned demonstration version of the project. Product and vendor names have been generalized. All data, names, IP addresses, and threat information shown here are randomly generated. Nothing in this repository comes from a real organization, environment, or intelligence source.
+> This is a cleaned demonstration version of the project. Employer and customer names have been removed. All data, names, IP addresses, and threat information shown here are randomly generated. Nothing in this repository comes from a real organization, environment, or intelligence source.
 
 ## Summary
 
@@ -158,7 +158,7 @@ flowchart TD
 
 ![Weekly report, shift email, integrity audit and health check](screenshots/4_weekly_shift_audit_and_health.png)
 
-This is a cleaned demonstration version of the project. Product and vendor names have been generalized. All data, names, IP addresses, and threat information shown here are randomly generated. Nothing in this repository comes from a real organization, environment, or intelligence source.
+This is a cleaned demonstration version of the project. Employer and customer names have been removed. All data, names, IP addresses, and threat information shown here are randomly generated. Nothing in this repository comes from a real organization, environment, or intelligence source.
 
 ## How to run it with the sample data
 
