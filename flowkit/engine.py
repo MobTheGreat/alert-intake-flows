@@ -75,12 +75,15 @@ class FakeWorkbook:
 
 class FakeSharePoint:
     """Lists on one site, as the list connector reads and writes them: Get items with an OData $filter (eq, ne, ge,
-    lt joined by 'and') and $top, Create item, and Update item by ID. A list that does not exist fails with 404."""
+    lt joined by 'and') and $top, Create item, and Update item by ID. A list that does not exist fails with 404.
+    Each list also knows whether it is private (its own permissions) and who was given access."""
     _CLAUSE = re.compile(r"^(\w+) (eq|ne|ge|lt) '(.*)'$")
     _OPS = {"eq": lambda a, b: a == b, "ne": lambda a, b: a != b, "ge": lambda a, b: a >= b, "lt": lambda a, b: a < b}
 
     def __init__(self, lists):
         self.lists = {name: [] for name in lists}
+        self.meta = {name: {"fields": ["Title"], "private": False, "access": {}} for name in lists}
+        self.users = {}       # email -> the site's id for that person
         self.next_id = 1
 
     def _list(self, name):
@@ -115,6 +118,57 @@ class FakeSharePoint:
                 it.update(item)
                 return copy.deepcopy(it)
         raise ActionFailed(f"404 NotFound: item {item_id} is not in '{name}'")
+
+
+    # ---- the site's REST interface, for what the list actions cannot do: making lists and setting who can open them
+    _TITLE = r"_api/web/lists/getbytitle\('((?:[^']|'')*)'\)"
+
+    def http(self, method, uri, body=None):
+        """'Send an HTTP request to SharePoint': the calls the setup flow makes. Anything else is refused."""
+        m = re.fullmatch(self._TITLE + r"(.*)", uri)
+        if method == "POST" and uri == "_api/web/lists":
+            title = body["Title"]
+            if title in self.lists:
+                raise ActionFailed(f"400 BadRequest: a list named '{title}' already exists")
+            self.lists[title] = []
+            self.meta[title] = {"fields": ["Title"], "private": False, "access": {}}
+            return {"Title": title, "HasUniqueRoleAssignments": False}
+        if method == "POST" and uri == "_api/web/ensureuser":
+            email = body["logonName"].lower()
+            if email not in self.users:
+                self.users[email] = 10 + len(self.users)
+            return {"Id": self.users[email], "Email": email}
+        if not m:
+            raise ActionFailed(f"400 BadRequest: {method} {uri[:60]}")
+        title, rest = m.group(1).replace("''", "'"), m.group(2)
+        if title not in self.lists:
+            raise ActionFailed(f"404 NotFound: list '{title}' does not exist")
+        meta = self.meta[title]
+        if method == "GET" and rest.startswith("?"):
+            return {"Title": title, "HasUniqueRoleAssignments": meta["private"]}
+        if method == "POST" and rest == "/fields":
+            meta["fields"].append(body["Title"])
+            return {"Title": body["Title"]}
+        if method == "POST" and rest.startswith("/breakroleinheritance("):
+            meta["private"] = True
+            return {}
+        if method == "GET" and rest.startswith("/roleassignments?"):
+            return {"value": [{"PrincipalId": pid, "Member": {"Id": pid, "Email": email}}
+                              for email, pid in sorted(meta["access"].items())]}
+        grant = re.fullmatch(r"/roleassignments/(add|remove)roleassignment\(principalid=(\d+),roledefid=(\d+)\)", rest)
+        if method == "POST" and grant:
+            if not meta["private"]:
+                raise ActionFailed("403 Forbidden: the list inherits its permissions from the site")
+            pid = int(grant.group(2))
+            email = next((e for e, i in self.users.items() if i == pid), None)
+            if email is None:
+                raise ActionFailed(f"404 NotFound: no user with id {pid}")
+            if grant.group(1) == "add":
+                meta["access"][email] = pid
+            else:
+                meta["access"].pop(email, None)
+            return {}
+        raise ActionFailed(f"400 BadRequest: {method} {uri[:60]}")
 
 
 class FakeMailbox:
@@ -194,6 +248,8 @@ def run_scope(actions, ctx):
             outs = ctx["outputs"].get(name) if status[name] == "Succeeded" else None
         else:
             outs = {"body": ctx["body"].get(name)} if status[name] != "Skipped" else None
+            if err and err["message"][:3].isdigit():     # a refused call keeps its status code, as in a real run
+                outs["statusCode"] = int(err["message"][:3])
         ctx["actions"][name] = {"name": name, "status": status[name], "outputs": outs, **({"error": err} if err else {})}
     return rollup(actions, status)
 
@@ -235,6 +291,8 @@ def run_action(name, a, ctx):
                 ctx["body"][name] = sp.post(p["table"], dict(p["item"]))
             elif opid == "PatchItem":
                 ctx["body"][name] = sp.patch(p["table"], p["id"], dict(p["item"]))
+            elif opid == "HttpRequest":
+                ctx["body"][name] = sp.http(p["parameters/method"], p["parameters/uri"], p.get("parameters/body"))
             else:
                 raise NotImplementedError(opid)
         elif opid == "GetItems":

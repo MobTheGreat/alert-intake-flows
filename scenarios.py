@@ -439,6 +439,53 @@ def integrity_audit():
     return s
 
 
+def list_setup():
+    s = Scenario("List setup and permissions", "Run by hand on an empty site, it makes every list and makes each one "
+                 "private. Run again after people are put on the recipients list, it gives each unit's people access "
+                 "to that unit's answer list only, and takes it away from people who were removed.")
+    d, sp, wb = flows()["list_setup"], FakeSharePoint([]), workbook()
+    r = run_flow(d, wb, sharepoint=sp, now="2026-03-01T09:00:00Z")
+    s.check("first run", [r["status"], r["result"]["made"], r["result"]["added"], r["result"]["problems"]],
+            ["Succeeded", 5, 0, []])
+    s.check("lists made", sorted(sp.lists), sorted([CONFIG["recipientsList"], CONFIG["healthList"]]
+                                                   + [u["answerList"] for u in CONFIG["units"]]))
+    s.check("every list is private", [m["private"] for m in sp.meta.values()], [True] * 5)
+    s.check("answer list columns", sp.meta["Alert Answers - North Plant"]["fields"],
+            ["Title", "AlertTime", "Severity", "RuleID", "Description", "EventID", "AlertKey", "ReportDay", "Answer",
+             "AnsweredBy"])
+    s.check("result email", [e["Subject"] for e in r["sent"]], ["List setup | 5 list(s) | 5 made | 0 added | 0 removed"])
+    # the admin fills in the recipients list, then runs it again
+    sp.seed(CONFIG["recipientsList"], RECIPIENTS)
+    r = run_flow(d, wb, sharepoint=sp, now="2026-03-01T09:30:00Z")
+    s.check("second run", [r["result"]["made"], r["result"]["added"], r["result"]["removed"]], [0, 4, 0])
+    access = {u["sheet"]: sorted(sp.meta[u["answerList"]]["access"]) for u in CONFIG["units"]}
+    s.check("who can open each answer list", access, {
+        "North Plant": ["north.lead@example.org", "north.shift@example.org", "soc.team@example.org"],
+        "East Works": ["east.lead@example.org"], "Harbor Depot": []})
+    s.check("nobody was given the recipients or health list", [sp.meta[CONFIG[k]]["access"] for k in
+            ("recipientsList", "healthList")], [{}, {}])
+    r = run_flow(d, wb, sharepoint=sp, now="2026-03-01T09:40:00Z")
+    s.check("third run changes nothing", [r["result"]["made"], r["result"]["added"], r["result"]["removed"]], [0, 0, 0])
+    # someone leaves North Plant and someone joins Harbor Depot
+    sp.lists[CONFIG["recipientsList"]][:] = [x for x in sp.lists[CONFIG["recipientsList"]]
+                                             if x["Email"] != "north.shift@example.org"]
+    sp.seed(CONFIG["recipientsList"], [{"Unit": "Harbor Depot", "Role": "To", "Email": "Harbor.Lead@example.org"}])
+    r = run_flow(d, wb, sharepoint=sp, now="2026-03-05T09:00:00Z")
+    lines = {l["list"]: l for l in r["result"]["lines"]}
+    s.check("after the change", [r["result"]["added"], r["result"]["removed"]], [1, 1])
+    s.check("North Plant's line", lines.get("Alert Answers - North Plant"), {
+        "list": "Alert Answers - North Plant", "made": "was there", "private": "was private", "added": "",
+        "removed": "north.shift@example.org"})
+    s.check("Harbor Depot's people", sorted(sp.meta["Alert Answers - Harbor Depot"]["access"]),
+            ["harbor.lead@example.org"])
+    # the lists it made are the lists the other flows use
+    wb2, _ = sample_day()
+    r = run_flow(flows()["daily_report"], wb2, sharepoint=sp, now="2026-03-03T07:05:00Z")
+    s.check("the daily report runs on them", [r["status"], r["result"]["emails"], r["result"]["items"]],
+            ["Succeeded", 3, 6])
+    return s
+
+
 def list_missing():
     s = Scenario("A list is missing", "The daily report cannot read the recipients list. The run ends Failed and its "
                  "health row says so.")
@@ -454,7 +501,7 @@ def list_missing():
 
 ALL = [one_email, other_layout, repeats, not_for_a_unit, low_only, unreadable, local_time, busy_workbook, many_pages,
        mailbox_down, daily_report, answers_summary, shift_email, weekly_report, integrity_audit, health_check,
-       list_missing]
+       list_setup, list_missing]
 
 
 def run_all():

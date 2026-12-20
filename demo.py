@@ -100,19 +100,30 @@ def list_table(items, columns):
     return f"<table><tr>{head}</tr>{rows}</table>"
 
 
-def report_page(m):
+def setup_email(built):
+    """The list setup flow on an empty site, then again once people are on the recipients list: its second email."""
+    sp, wb = scenarios.FakeSharePoint([]), scenarios.workbook()
+    scenarios.run_flow(built["list_setup"], wb, sharepoint=sp, now="2026-03-01T09:00:00Z")
+    sp.seed(scenarios.CONFIG["recipientsList"], scenarios.RECIPIENTS)
+    return scenarios.run_flow(built["list_setup"], wb, sharepoint=sp, now="2026-03-01T09:30:00Z")["sent"][0]
+
+
+def report_page(m, setup):
     sp, cfg = m["site"], scenarios.CONFIG
     body = ("<div class=\"cols\"><div><h2>Daily report: the email North Plant's people get</h2>"
             + email_box(m["report"]["sent"][0]) + "<h2>Who gets it: the list \"" + html.escape(cfg["recipientsList"])
-            + "\"</h2>" + list_table(sp.lists[cfg["recipientsList"]], ("Unit", "Role", "Email")) + "</div><div>")
+            + "\"</h2>" + list_table(sp.lists[cfg["recipientsList"]], ("Unit", "Role", "Email"))
+            + "<h2>Answers summary email</h2>" + email_box(m["summary"]["sent"][0]) + "</div><div>")
     for unit in cfg["units"][:2]:
         body += (f"<h2>Answer list \"{html.escape(unit['answerList'])}\"</h2>"
                  + list_table(sp.lists[unit["answerList"]], ("AlertTime", "Severity", "RuleID", "Title", "Answer",
                                                               "AnsweredBy")))
-    body += "<h2>Answers summary email</h2>" + email_box(m["summary"]["sent"][0]) + "</div></div>"
-    page("3_report_and_answers.html", "Daily report, answer lists and answers summary", "The daily report emails each "
-         "unit its alerts and adds each one to the unit's answer list. People answer in the list, and the summary "
-         "counts the answers.", body)
+    body += ("<h2>List setup: its result after people were put on the recipients list</h2>" + email_box(setup)
+             + "</div></div>")
+    page("3_lists_report_and_answers.html", "List setup, daily report, answer lists and answers summary", "The setup "
+         "flow makes the lists and decides who can open each one. The daily report emails each unit its alerts and "
+         "adds each one to the unit's answer list. People answer in the list, and the summary counts the answers.",
+         body)
 
 
 def monitoring_page(m, weekly, audit, teams_post):
@@ -139,7 +150,7 @@ def main():
     morning = scenarios.morning()
     checks_page(built, done, static_problems)
     sample_day_page(wb, results)
-    report_page(morning)
+    report_page(morning, setup_email(built))
     weekly = scenarios.run_flow(built["weekly_report"], morning["workbook"], sharepoint=copy.deepcopy(morning["site"]),
                                 now="2026-03-08T20:00:00Z")
     # the same morning with four things planted that should not be there, then a mail outage

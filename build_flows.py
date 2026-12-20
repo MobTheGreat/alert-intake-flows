@@ -15,7 +15,7 @@ SharePoint. Answers summary emails how many of them were answered. Weekly report
 and answer. Shift email sends the alerts new since the last one to the team on shift. Integrity audit counts
 duplicates and unreadable rows in every table and list. Health check emails whether every scheduled flow ran on time.
 The problem emails (backlog check, integrity audit, health check) are posted to a Teams channel when the mail
-connector cannot send them. Each scheduled flow writes one row about its last run in a flow health list, which the health check reads.
+connector cannot send them. List setup, run by hand, makes the lists and sets who can open each one. Each scheduled flow writes one row about its last run in a flow health list, which the health check reads.
 """
 import json
 import sys
@@ -481,6 +481,141 @@ def health_check(cfg):
     return A.definition(trigger, actions)
 
 
+CONTRIBUTE = 1073741827      # the site's built-in "Contribute" permission level
+JSON_HEADERS = {"Accept": "application/json;odata=nometadata", "Content-Type": "application/json;odata=nometadata"}
+ANSWERS = ["True positive", "False positive", "Expected activity"]
+
+
+def sp_http(method, uri, run_after=None, body=None):
+    """'Send an HTTP request to SharePoint', for what the list actions cannot do."""
+    params = {"dataset": "@" + SETTINGS + "?['site']", "parameters/method": method, "parameters/uri": uri,
+              "parameters/headers": JSON_HEADERS}
+    if body is not None:
+        params["parameters/body"] = body
+    return A.op(A.SHAREPOINT, "HttpRequest", params, run_after=run_after)
+
+
+def text_column(name, long_text=False):
+    return {"Title": name, "FieldTypeKind": 3 if long_text else 2}
+
+
+def wanted_lists(cfg):
+    """Every list the flows need, with its columns. An answer list also names its unit: only that unit's people on
+    the recipients list may open it."""
+    answer_columns = ([text_column(c) for c in ("AlertTime", "Severity", "RuleID")] + [text_column("Description", True)]
+                      + [text_column(c) for c in ("EventID", "AlertKey", "ReportDay")]
+                      + [{"Title": "Answer", "FieldTypeKind": 6, "Choices": ANSWERS}, text_column("AnsweredBy")])
+    lists = [{"title": cfg["recipientsList"], "unit": "", "columns": [text_column(c) for c in ("Unit", "Role", "Email")]},
+             {"title": cfg["healthList"], "unit": "",
+              "columns": [text_column("LastRun"), text_column("Status"), text_column("Details", True)]}]
+    return lists + [{"title": u["answerList"], "unit": u["sheet"], "columns": answer_columns} for u in cfg["units"]]
+
+
+def list_setup(cfg):
+    """Run by hand, as often as needed: make every list the flows use if it is missing, make each one private, and
+    give each unit's people on the recipients list access to that unit's answer list and nobody else's. People taken
+    off the recipients list lose access. Running it again changes nothing that is already right."""
+    lst, it = "items('For_each_list')", "item()"
+    title = f"replace({lst}?['title'],'''','''''')"       # a ' in a title is written '' inside the address
+    by_title = f"concat('_api/web/lists/getbytitle(''',{title},''')')"
+    missing = "equals(actions('Get_list')?['outputs']?['statusCode'],404)"
+    got = "equals(actions('Get_list')?['status'],'Succeeded')"
+    private = "equals(coalesce(body('Get_list')?['HasUniqueRoleAssignments'],json('false')),json('true'))"
+    line = {"list": f"@{lst}?['title']", "made": f"@if({missing},'made','was there')",
+            "private": f"@if({private},'was private','made private')",
+            "added": "@join(variables('ListAdded'),', ')", "removed": "@join(variables('ListRemoved'),', ')"}
+    access = {
+        "Wanted": sp("GetItems", "@" + SETTINGS + "?['recipientsList']",
+                     **{"$filter": f"@concat('Unit eq ''',{lst}?['unit'],'''')", "$top": 5000}),
+        "Wanted_emails": A.select("@body('Wanted')?['value']", "@toLower(" + X.text(it + "?['Email']") + ")",
+                                  A.after("Wanted")),
+        "Current": sp_http("GET", f"@concat({by_title},'/roleassignments?$expand=Member')", A.after("Wanted_emails")),
+        "Current_emails": A.select("@body('Current')?['value']",
+                                   "@toLower(" + X.text(it + "?['Member']?['Email']") + ")", A.after("Current")),
+        # union() of a list with itself leaves each address once: someone who is both To and Cc is added once
+        "To_add": A.query("@union(body('Wanted_emails'),body('Wanted_emails'))",
+                          "@not(contains(body('Current_emails'),item()))", A.after("Current_emails")),
+        "To_remove": A.query("@body('Current')?['value']",
+                             "@not(contains(body('Wanted_emails'),toLower(" + X.text(it + "?['Member']?['Email']")
+                             + ")))", A.after("To_add")),
+        "For_each_person_to_add": A.foreach("@body('To_add')", {
+            "Find_person": sp_http("POST", "_api/web/ensureuser",
+                                   body={"logonName": "@items('For_each_person_to_add')"}),
+            "Give_access": sp_http("POST", f"@concat({by_title},'/roleassignments/addroleassignment(principalid=',"
+                                           f"string(body('Find_person')?['Id']),',roledefid={CONTRIBUTE})')",
+                                   A.after("Find_person")),
+            "Note_added": A.append("ListAdded", "@items('For_each_person_to_add')", A.after("Give_access")),
+            "Count_added": A.increment("Added", 1, A.after("Note_added")),
+        }, A.after("To_remove")),
+        "For_each_person_to_remove": A.foreach("@body('To_remove')", {
+            "Take_access_away": sp_http("POST", f"@concat({by_title},'/roleassignments/removeroleassignment("
+                                                "principalid=',string(items('For_each_person_to_remove')?['PrincipalId']),"
+                                                f"',roledefid={CONTRIBUTE})')"),
+            "Note_removed": A.append("ListRemoved", "@toLower(" + X.text(
+                "items('For_each_person_to_remove')?['Member']?['Email']") + ")", A.after("Take_access_away")),
+            "Count_removed": A.increment("Removed", 1, A.after("Note_removed")),
+        }, A.after("For_each_person_to_add")),
+    }
+    per_list = {
+        "Reset_added": A.setvar("ListAdded", "@json('[]')"),
+        "Reset_removed": A.setvar("ListRemoved", "@json('[]')", A.after("Reset_added")),
+        "Get_list": sp_http("GET", f"@concat({by_title},'?$select=Title,HasUniqueRoleAssignments')",
+                            A.after("Reset_removed")),
+        # a list that is not there answers 404. Any other failure is a problem: nothing is made on top of it
+        "If_missing": A.cond(missing, {
+            "Make_list": sp_http("POST", "_api/web/lists", body={
+                "Title": f"@{lst}?['title']", "BaseTemplate": 100, "Description": "Made by the list setup flow."}),
+            "For_each_column": A.foreach(f"@{lst}?['columns']", {
+                "Add_column": sp_http("POST", f"@concat({by_title},'/fields')", body="@items('For_each_column')"),
+            }, A.after("Make_list")),
+            "Count_made": A.increment("Made", 1, A.after("For_each_column")),
+        }, run_after=A.after("Get_list", status=("Succeeded", "Failed"))),
+        "If_usable": A.cond(f"or({got},{missing})", {
+            "If_not_private": A.cond(f"not({private})", {
+                "Make_private": sp_http("POST", f"@concat({by_title},'/breakroleinheritance(copyRoleAssignments=false,"
+                                                "clearSubscopes=true)')"),
+            }),
+            "If_answer_list": A.cond(f"not(empty({lst}?['unit']))", access, run_after=A.after("If_not_private")),
+            "Add_line": A.append("Lines", line, A.after("If_answer_list")),
+        }, {
+            "Note_problem": A.append("Problems", f"@concat('Could not read the list ',{lst}?['title'])"),
+        }, run_after=A.after("If_missing")),
+    }
+    cells = [X.encode(it + f"?['{k}']") for k in ("list", "made", "private", "added", "removed")]
+    counts = ("concat(string(length(variables('Lines'))),' list(s) | ',string(variables('Made')),' made | ',"
+              "string(variables('Added')),' added | ',string(variables('Removed')),' removed')")
+    body = ("concat('<p>',{counts},'.</p>',{table},{head},join(body('Rows_html'),''),'</table>',"
+            "if(empty(variables('Problems')),'',concat('<p>',join(variables('Problems'),'. '),'</p>')))").format(
+        counts=counts.replace(" | ", ", "), table=X.lit(TABLE),
+        head=X.lit(header_html(["List", "The list", "Permissions", "Access given to", "Access taken from"])))
+    actions = {
+        "Settings": settings(cfg),
+        "Lists": A.compose(wanted_lists(cfg), A.after("Settings")),
+        "Init_Lines": A.var("Lines", "array", [], A.after("Lists")),
+        "Init_Problems": A.var("Problems", "array", [], A.after("Init_Lines")),
+        "Init_ListAdded": A.var("ListAdded", "array", [], A.after("Init_Problems")),
+        "Init_ListRemoved": A.var("ListRemoved", "array", [], A.after("Init_ListAdded")),
+        "Init_Made": A.var("Made", "integer", 0, A.after("Init_ListRemoved")),
+        "Init_Added": A.var("Added", "integer", 0, A.after("Init_Made")),
+        "Init_Removed": A.var("Removed", "integer", 0, A.after("Init_Added")),
+        "For_each_list": A.foreach("@outputs('Lists')", per_list, A.after("Init_Removed")),
+        "Rows_html": A.select("@variables('Lines')", "@" + row_html(cells),
+                              A.after("For_each_list", status=("Succeeded", "Failed"))),
+        "Send_result": A.op(A.OUTLOOK, "SendEmailV2", {
+            "emailMessage/To": "@" + SETTINGS + "?['adminEmail']",
+            "emailMessage/Subject": "@concat('List setup | '," + counts + ")",
+            "emailMessage/Body": "@" + body,
+            "emailMessage/Importance": "@if(empty(variables('Problems')),'Normal','High')"}, A.after("Rows_html")),
+        "Result": A.compose({"lines": "@variables('Lines')", "made": "@variables('Made')", "added": "@variables('Added')",
+                             "removed": "@variables('Removed')", "problems": "@variables('Problems')"},
+                            A.after("Send_result")),
+        "If_failed": fail_if("For_each_list", ["Result"]),
+    }
+    trigger = {"Run_by_hand": {"type": "Request", "kind": "Button",
+                               "inputs": {"schema": {"type": "object", "properties": {}, "required": []}}}}
+    return A.definition(trigger, actions)
+
+
 def send_email(name, to, subject, body, importance="Normal", run_after=None):
     """Send an email, and when the mail connector cannot send it, post the same message to a Teams channel. A problem
     alert that travels only by email is lost in exactly the outage it should report."""
@@ -722,7 +857,7 @@ def shift_email(cfg):
 
 FLOWS = {"alert_intake": alert_intake, "backlog_check": backlog_check, "daily_report": daily_report,
          "answers_summary": answers_summary, "weekly_report": weekly_report, "shift_email": shift_email,
-         "integrity_audit": integrity_audit, "health_check": health_check}
+         "integrity_audit": integrity_audit, "health_check": health_check, "list_setup": list_setup}
 
 
 def build(cfg):

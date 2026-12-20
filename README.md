@@ -8,7 +8,7 @@ Power Automate flows that turn alert emails into spreadsheet rows, report them t
 
 **The problem.** A SIEM emailed each High or Critical alert to a shared mailbox. People needed those alerts as rows in an Excel workbook, one table per unit, so each unit could work its own list. A flow that gets this wrong either loses an alert or writes it twice. Each unit also had to answer for its alerts, and someone had to see who had answered and whether the flows themselves were still running.
 
-**What was built.** Eight flows, written as Python that produces the flow definitions:
+**What was built.** Nine flows, written as Python that produces the flow definitions:
 
 - **Alert intake** runs for every new email. It reads the results table in the email, keeps the High and Critical lines, and adds one row per alert to the right table.
 - **Backlog check** runs every two hours. It reads the mailbox again, works out the rows the same way, and adds any row that is missing. It covers an intake run that failed or never started.
@@ -18,12 +18,13 @@ Power Automate flows that turn alert emails into spreadsheet rows, report them t
 - **Shift email** runs at 15:00 and 23:00. It sends the team on shift every alert that is new since the last shift email, from every unit. It is sent even when nothing is new.
 - **Integrity audit** runs every morning before the reports. It reads every table and answer list and counts duplicates, rows nobody could read, rows with no rule, and times that are not times. It emails only when it finds something.
 - **Health check** runs every morning. Each scheduled flow writes one row about its last run in a flow health list. The health check reads those rows and sends one email that says whether every flow ran on time and how it ended.
+- **List setup** is run by hand. It makes every SharePoint list the flows use if it is missing, makes each one private, and gives each unit's people on the recipients list access to that unit's answer list and nobody else's. People taken off the recipients list lose access. Running it again changes nothing that is already right.
 
 The problem messages (backlog check, integrity audit, health check) are posted to a Teams channel when the mail connector cannot send them.
 
 Around them is the tooling that made the flows safe to change: an offline evaluator for the expression language, an engine that runs a definition against a fake mailbox, a fake workbook and fake SharePoint lists, and static checks for mistakes the platform refuses or fails on.
 
-**The result.** In this repository: 8 flow definitions with 235 actions, 35 unit tests, and 104 scenario checks, all passing. A change is built and proven on a laptop in under a minute, with no access to a mailbox, a workbook or a SharePoint site.
+**The result.** In this repository: 9 flow definitions with 279 actions, 35 unit tests, and 117 scenario checks, all passing. A change is built and proven on a laptop in under a minute, with no access to a mailbox, a workbook or a SharePoint site.
 
 ## Status
 
@@ -41,6 +42,7 @@ An existing flow copied alert emails from a shared mailbox into a workbook, and 
 - Excel Online (Business) connector, for the workbook tables
 - Office 365 Outlook connector, for the shared mailbox and the emails the flows send
 - SharePoint connector, for the recipients list, the answer lists and the flow health list
+- SharePoint REST calls through the connector, for making lists and setting who can open them
 - Microsoft Teams connector, for problem messages when email is down
 - `unittest`, for the tests
 - A SIEM as the source of the alert emails (not part of this repository)
@@ -65,6 +67,10 @@ flowchart TD
     M --> N[Add only the rows a table is missing]
     N --> K
     K --> R[Daily report: every morning]
+    LS[List setup: run by hand] --> Q
+    LS --> T
+    LS --> X
+    Q --> LS
     Q[(Recipients list)] --> R
     R --> S[One email per unit with its alerts]
     R --> T[(Answer list per unit)]
@@ -109,7 +115,9 @@ flowchart TD
 14. **Check the flows from outside.** A flow that stopped running cannot report that it stopped. The health check compares each flow's row with how recent it should be, so a missing or old row shows as NOT RUN or LATE.
 15. **Audit the data, not only the runs.** A flow can succeed and still leave a duplicate row behind. The integrity audit reads what is actually in the tables and lists each morning and counts what should never be there. It stays silent on a clean day.
 16. **Give problem messages a second way out.** The flows report problems by email. In a mail outage that is the one thing they cannot do. Each problem email has a step that runs only when the send fails and posts the same message to a Teams channel.
-17. **Check what the platform checks.** `flowkit/lint.py` and `flowkit/runafter_check.py` catch mistakes that pass an import and fail later, or that the platform refuses when the flow is saved.
+17. **Set up the lists with a flow, not by hand.** Five lists with the right columns and the right people on each is easy to get wrong by hand, and it has to be redone whenever people change. The setup flow reads the recipients list and makes the permissions match it, so the same list decides who gets a report and who can open the answers.
+18. **Make setup safe to run again.** Every step first looks at what is there. A list that exists is not made again, a private list is not made private again, and a person who already has access is not added again.
+19. **Check what the platform checks.** `flowkit/lint.py` and `flowkit/runafter_check.py` catch mistakes that pass an import and fail later, or that the platform refuses when the flow is saved.
 
 ## Problems found and how they were fixed
 
@@ -128,6 +136,8 @@ flowchart TD
 | A flow that is switched off or stuck sends no error. Nobody would know. | The health check judges each flow by the age of its row, so silence shows up as LATE or NOT RUN. |
 | Problem emails went through the same mail connector as everything else, so a mail outage also silenced the alerts about it. | A Teams post runs after each problem email, only when the send failed or timed out. The run still ends Failed, so the outage is visible in the run history too. |
 | A run can succeed and still leave a duplicate row behind, and nothing reported it. | The integrity audit counts them from the tables and lists themselves and emails the counts per unit. |
+| One unit's people could open another unit's answers, because a new list takes its permissions from the site. | The setup flow gives each list its own permissions, then gives access person by person from the recipients list. |
+| A list that is not there and a site that cannot be reached both show up as a failed call. Making a list on top of the second would hide a real problem. | Only a 404 answer counts as missing. Any other failure is reported and that list is left alone. |
 | Alert text can contain `&`, `<` and `>`, which breaks or changes an HTML email. | `encode()` makes text safe before it goes into an email body. The scenario checks an alert with `&` in it. |
 
 ## Screenshots
@@ -140,9 +150,9 @@ flowchart TD
 
 ![A sample day](screenshots/2_sample_day.png)
 
-**3. Daily report, answer lists and answers summary.** The email one unit gets, the recipients list, two answer lists after people answered, and the summary email.
+**3. List setup, daily report, answer lists and answers summary.** The email one unit gets, the recipients list, two answer lists after people answered, the summary email, and the setup flow's result email.
 
-![Daily report, answer lists and answers summary](screenshots/3_report_and_answers.png)
+![List setup, daily report, answer lists and answers summary](screenshots/3_lists_report_and_answers.png)
 
 **4. Weekly report, shift email, integrity audit and health check.** The weekly and shift emails, the audit email after four problems were planted, and the health check posted to Teams during a mail outage.
 
@@ -171,7 +181,7 @@ To build with your own settings, copy `config.example.json` to `config.json`, fi
 
 | Path | What it is |
 |---|---|
-| `build_flows.py` | Builds the eight flow definitions from a config file. |
+| `build_flows.py` | Builds the nine flow definitions from a config file. |
 | `flowkit/expressions.py` | The expressions that read an alert email. |
 | `flowkit/actions.py` | Helpers that write action JSON. |
 | `flowkit/wdl.py` | Offline evaluator for the expression language. |
@@ -185,7 +195,7 @@ To build with your own settings, copy `config.example.json` to `config.json`, fi
 
 - **Not imported.** The reduced flows here were only run in the offline engine. The engine follows the platform's documented behavior, but only a real run proves a flow.
 - **No import package.** The step that wraps a definition into an import package is left out, because it was made from an export of a real environment. The definitions are plain JSON.
-- **The lists must exist.** The recipients list, the answer lists and the flow health list are expected to be there with their columns. A flow that creates them and sets who can open each one is not included.
+- **Setup covers lists and access only.** It does not make views, formatting or the workbook, and it gives one permission level to everyone it adds. Site owners keep their access through the site; the fake site does not model that.
 - **A report run twice sends its emails twice.** The answer items are not added twice, but the emails are.
 - **Reports run every day.** There is no weekend or holiday handling.
 - **One table layout.** The email must have a results table with a header row. Other layouts get a PARSE CHECK row.
@@ -196,7 +206,7 @@ To build with your own settings, copy `config.example.json` to `config.json`, fi
 - **The audit finds, it does not fix.** It counts problems per unit and leaves the fixing to a person.
 - **Teams is only a fallback.** A post is made only when an email send fails. The report emails to the units have no fallback.
 - **Grouping is simple.** The weekly report groups by rule ID only. A row with no rule ID, such as a PARSE CHECK row, shows as a blank rule.
-- **Next:** a setup flow for the lists and their permissions.
+- **Next:** a dry-run mode for the setup flow that reports what it would change without changing it.
 
 ## License
 
