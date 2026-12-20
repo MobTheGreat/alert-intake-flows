@@ -244,6 +244,7 @@ def morning():
     out["last_sunday"] = run_flow(built["weekly_report"], wb, sharepoint=sp, now="2026-03-01T20:00:00Z")
     out["shift_15"] = run_flow(built["shift_email"], wb, sharepoint=sp, now="2026-03-02T15:00:00Z")
     out["shift_23"] = run_flow(built["shift_email"], wb, sharepoint=sp, now="2026-03-02T23:00:00Z")
+    out["audit"] = run_flow(built["integrity_audit"], wb, sharepoint=sp, now="2026-03-03T05:40:00Z")
     out["backlog"] = run_flow(built["backlog_check"], wb, mailbox=FakeMailbox([E.message(t) for t in E.sample_day()]),
                               sharepoint=sp, now="2026-03-03T06:50:00Z")
     out["report"] = run_flow(built["daily_report"], wb, sharepoint=sp, now="2026-03-03T07:05:00Z")
@@ -313,24 +314,34 @@ def health_check():
     s.check("run status", r["status"], "Succeeded")
     s.check("statuses", [(c["name"], c["status"]) for c in r["result"]["checks"]], [
         ("Backlog check (every 2 hours)", "OK"), ("Daily report (07:05)", "PROBLEM"), ("Answers summary (07:20)", "OK"),
-        ("Weekly report (Sunday 20:00)", "OK"), ("Shift email (15:00 and 23:00)", "OK")])
+        ("Weekly report (Sunday 20:00)", "OK"), ("Shift email (15:00 and 23:00)", "OK"),
+        ("Integrity audit (05:40)", "PROBLEM")])
     s.check("email", [(e["To"], e["Subject"], e["Importance"]) for e in r["sent"]],
-            [("flow.admin@example.org", "Flow health | 1 problem(s)", "High")])
+            [("flow.admin@example.org", "Flow health | 2 problem(s)", "High")])
+    s.check("nothing posted to Teams while email works", r["posted"], [])
     # five hours later the backlog check has not run again, and the summary's row is gone
     sp = m["site"]
     sp.lists[CONFIG["healthList"]][:] = [x for x in sp.lists[CONFIG["healthList"]] if x["Title"] != "answers-summary"]
     health(sp)["daily-report"]["Status"] = "OK"
     r = run_flow(flows()["health_check"], m["workbook"], sharepoint=sp, now="2026-03-03T12:00:00Z")
-    s.check("later: statuses", [c["status"] for c in r["result"]["checks"]], ["LATE", "OK", "NOT RUN", "OK", "OK"])
+    s.check("later: statuses", [c["status"] for c in r["result"]["checks"]], ["LATE", "OK", "NOT RUN", "OK", "OK", "PROBLEM"])
     # the next evening the 15:00 shift email never came
     r = run_flow(flows()["health_check"], m["workbook"], sharepoint=sp, now="2026-03-03T19:00:00Z")
     s.check("a shift email that did not come", r["result"]["checks"][4]["status"], "LATE")
     r = run_flow(flows()["health_check"], m["workbook"], sharepoint=sp, now="2026-03-03T12:00:00Z")
-    s.check("later: subject", r["sent"][0]["Subject"], "Flow health | 2 problem(s)")
+    s.check("later: subject", r["sent"][0]["Subject"], "Flow health | 3 problem(s)")
+    # the mail service is down: the same message goes to the Teams channel, and the run ends Failed
+    r = run_flow(flows()["health_check"], m["workbook"], sharepoint=sp, now="2026-03-03T12:00:00Z", mail_down=True)
+    s.check("mail down", [r["status"], len(r["sent"]), len(r["posted"])], ["Failed", 0, 1])
+    post = r["posted"][0] if r["posted"] else {"message": "", "channel": ""}
+    s.check("the Teams post", [post["channel"], "Flow health | 3 problem(s)" in post["message"],
+            "could not be sent" in post["message"], "Backlog check" in post["message"]],
+            ["sample-channel-id", True, True, True])
     # everything on time and OK
     sp.lists[CONFIG["healthList"]][:] = [
         {"ID": i, "Title": k, "LastRun": "2026-03-03 11:30:00", "Status": "OK", "Details": "ok"}
-        for i, k in enumerate(("backlog-check", "daily-report", "answers-summary", "weekly-report", "shift-email"), 1)]
+        for i, k in enumerate(("backlog-check", "daily-report", "answers-summary", "weekly-report", "shift-email",
+                               "integrity-audit"), 1)]
     r = run_flow(flows()["health_check"], m["workbook"], sharepoint=sp, now="2026-03-03T12:00:00Z")
     s.check("all on time", [(e["Subject"], e["Importance"]) for e in r["sent"]], [("Flow health | all OK", "Normal")])
     return s
@@ -387,6 +398,47 @@ def weekly_report():
     return s
 
 
+def planted():
+    """The sample morning with four things planted that should never be there. Returns (workbook, site)."""
+    m = morning()
+    wb, sp = m["workbook"], m["site"]
+    wb.tables[EAST].append(dict(wb.tables[EAST][0]))                                    # the same alert twice
+    wb.tables[NORTH].append({**wb.tables[NORTH][0], "Event ID": "", "Rule ID": "", "Rule Name": "typed by hand",
+                             "Alert Time": "yesterday afternoon"})                      # no rule, and not a time
+    answer_list(sp, "North Plant").append(dict(answer_list(sp, "North Plant")[0], ID=999))   # the same item twice
+    return wb, sp
+
+
+def integrity_audit():
+    s = Scenario("Integrity audit", "Every table and answer list is read and counted for duplicates, rows nobody "
+                 "could read, rows with no rule and times that are not times. An email goes out only when something "
+                 "is found, and to Teams when email is down.")
+    clean_wb, clean_sp = workbook(), site()
+    run_flow(flows()["alert_intake"], clean_wb, trigger=E.sample_day()[0])
+    r = run_flow(flows()["integrity_audit"], clean_wb, sharepoint=clean_sp, now="2026-03-03T05:40:00Z")
+    s.check("nothing wrong: no email", [r["status"], r["result"]["issues"], len(r["sent"])], ["Succeeded", 0, 0])
+    s.check("nothing wrong: health row", [health(clean_sp)["integrity-audit"][k] for k in ("Status", "Details")],
+            ["OK", "Audited 3 table(s) and list(s): 0 issue(s)"])
+    m = morning()
+    s.check("the sample morning: its unreadable email is found", [m["audit"]["result"]["issues"],
+            [e["Subject"] for e in m["audit"]["sent"]]], [1, ["Integrity audit | 1 issue(s)"]])
+    wb, sp = planted()
+    r = run_flow(flows()["integrity_audit"], wb, sharepoint=sp, now="2026-03-04T05:40:00Z")
+    lines = {l["unit"]: l for l in r["result"]["lines"]}
+    s.check("issues found", r["result"]["issues"], 5)
+    s.check("North Plant", lines.get("North Plant"), {"unit": "North Plant", "rows": 4, "items": 3, "duplicateRows": 0,
+            "parseCheck": 0, "noRule": 1, "badTime": 1, "duplicateItems": 1})
+    s.check("East Works", [lines.get("East Works", {}).get(k) for k in ("rows", "duplicateRows")], [4, 1])
+    s.check("Harbor Depot", lines.get("Harbor Depot", {}).get("parseCheck"), 1)
+    s.check("email", [(e["To"], e["Subject"], e["Importance"]) for e in r["sent"]],
+            [("flow.admin@example.org", "Integrity audit | 5 issue(s)", "High")])
+    s.check("health row", health(sp)["integrity-audit"]["Status"], "Problem")
+    r = run_flow(flows()["integrity_audit"], wb, sharepoint=sp, now="2026-03-04T05:40:00Z", mail_down=True)
+    s.check("mail down: posted to Teams instead", [len(r["sent"]), len(r["posted"]),
+            "Integrity audit | 5 issue(s)" in (r["posted"][0]["message"] if r["posted"] else "")], [0, 1, True])
+    return s
+
+
 def list_missing():
     s = Scenario("A list is missing", "The daily report cannot read the recipients list. The run ends Failed and its "
                  "health row says so.")
@@ -401,7 +453,8 @@ def list_missing():
 
 
 ALL = [one_email, other_layout, repeats, not_for_a_unit, low_only, unreadable, local_time, busy_workbook, many_pages,
-       mailbox_down, daily_report, answers_summary, shift_email, weekly_report, health_check, list_missing]
+       mailbox_down, daily_report, answers_summary, shift_email, weekly_report, integrity_audit, health_check,
+       list_missing]
 
 
 def run_all():

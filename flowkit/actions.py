@@ -5,6 +5,7 @@ EXCEL = {"apiId": "/providers/Microsoft.PowerApps/apis/shared_excelonlinebusines
          "connectionName": "shared_excelonlinebusiness"}
 SHAREPOINT = {"apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline",
               "connectionName": "shared_sharepointonline"}
+TEAMS = {"apiId": "/providers/Microsoft.PowerApps/apis/shared_teams", "connectionName": "shared_teams"}
 OUTLOOK = {"apiId": "/providers/Microsoft.PowerApps/apis/shared_office365", "connectionName": "shared_office365"}
 PARAMS = {"$authentication": {"defaultValue": {}, "type": "SecureObject"},
           "$connections": {"defaultValue": {}, "type": "Object"}}

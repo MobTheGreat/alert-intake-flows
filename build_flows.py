@@ -12,8 +12,10 @@ and adds any row a table is missing. It is the safety net for an intake run that
 
 Daily report emails each unit its alerts of the last 24 hours and adds each alert to the unit's answer list in
 SharePoint. Answers summary emails how many of them were answered. Weekly report counts the week's alerts by rule
-and answer. Shift email sends the alerts new since the last one to the team on shift. Health check emails whether
-every scheduled flow ran on time. Each scheduled flow writes one row about its last run in a flow health list, which the health check reads.
+and answer. Shift email sends the alerts new since the last one to the team on shift. Integrity audit counts
+duplicates and unreadable rows in every table and list. Health check emails whether every scheduled flow ran on time.
+The problem emails (backlog check, integrity audit, health check) are posted to a Teams channel when the mail
+connector cannot send them. Each scheduled flow writes one row about its last run in a flow health list, which the health check reads.
 """
 import json
 import sys
@@ -29,8 +31,8 @@ SETTINGS = "outputs('Settings')"
 
 def load_config(path):
     cfg = json.loads(Path(path).read_text(encoding="utf-8"))
-    for key in ("timeZone", "mailApiBase", "adminEmail", "reportTo", "shiftTo", "site", "recipientsList",
-                "healthList", "lookbackHours", "minimumAgeMinutes", "workbook", "units", "monitoring"):
+    for key in ("timeZone", "mailApiBase", "adminEmail", "reportTo", "shiftTo", "teams", "site",
+                "recipientsList", "healthList", "lookbackHours", "minimumAgeMinutes", "workbook", "units", "monitoring"):
         if key not in cfg:
             raise SystemExit(f"{path}: '{key}' is missing")
     for u in cfg["units"]:
@@ -42,7 +44,7 @@ def load_config(path):
 
 def settings(cfg):
     """The flow's Settings step: the only place a value is typed in."""
-    return A.compose({k: cfg[k] for k in ("timeZone", "mailApiBase", "adminEmail", "reportTo", "shiftTo", "site",
+    return A.compose({k: cfg[k] for k in ("timeZone", "mailApiBase", "adminEmail", "reportTo", "shiftTo", "teams", "site",
                                           "recipientsList", "healthList", "lookbackHours", "minimumAgeMinutes",
                                           "units", "monitoring")})
 
@@ -231,13 +233,11 @@ def backlog_check(cfg):
                              "added": "@variables('Added')"}, A.after("For_each_unit")),
         # the admin hears from this flow only when it had to add something
         "If_added": A.cond("greater(variables('Added'),0)", {
-            "Send_summary": A.op(A.OUTLOOK, "SendEmailV2", {
-                "emailMessage/To": "@" + SETTINGS + "?['adminEmail']",
-                "emailMessage/Subject": "@concat('Backlog check added ',string(variables('Added')),' alert row(s)')",
-                "emailMessage/Body": "@concat('<p>The backlog check read ',string(length(variables('Emails'))),"
-                                     "' email(s) and added ',string(variables('Added')),' row(s) that were missing."
-                                     "</p><p>Open the alert intake run history to see which run did not finish.</p>')",
-                "emailMessage/Importance": "Normal"}),
+            **send_email("Send_summary", "@" + SETTINGS + "?['adminEmail']",
+                         "@concat('Backlog check added ',string(variables('Added')),' alert row(s)')",
+                         "@concat('<p>The backlog check read ',string(length(variables('Emails'))),"
+                         "' email(s) and added ',string(variables('Added')),' row(s) that were missing."
+                         "</p><p>Open the alert intake run history to see which run did not finish.</p>')"),
         }, run_after=A.after("Result")),
         **heartbeat("backlog-check", "if(equals(actions('If_added')?['status'],'Succeeded'),'OK','Failed')",
                     "concat('Read ',string(length(variables('Emails'))),' email(s), added ',"
@@ -471,16 +471,102 @@ def health_check(cfg):
         "Rows_html": A.select("@variables('Checks')", "@" + row_html([
             X.encode(it + "?['name']"), X.encode(it + "?['status']"), X.encode(it + "?['lastRun']"),
             X.encode(it + "?['details']")]), A.after("Problems")),
-        "Send_health": A.op(A.OUTLOOK, "SendEmailV2", {
-            "emailMessage/To": "@" + SETTINGS + "?['adminEmail']",
-            "emailMessage/Subject": f"@if(equals({n},0),'Flow health | all OK',concat('Flow health | ',string({n}),"
-                                    "' problem(s)'))",
-            "emailMessage/Body": "@" + body,
-            "emailMessage/Importance": f"@if(equals({n},0),'Normal','High')"}, A.after("Rows_html")),
+        **send_email("Send_health", "@" + SETTINGS + "?['adminEmail']",
+                     f"@if(equals({n},0),'Flow health | all OK',concat('Flow health | ',string({n}),' problem(s)'))",
+                     "@" + body, f"@if(equals({n},0),'Normal','High')", A.after("Rows_html")),
         "Result": A.compose({"checks": "@variables('Checks')", "problems": f"@{n}"}, A.after("Send_health")),
     }
     trigger = {"Every_morning": {"type": "Recurrence", "recurrence": {
         "frequency": "Day", "interval": 1, "schedule": {"hours": ["7"], "minutes": [30]}, "timeZone": cfg["timeZone"]}}}
+    return A.definition(trigger, actions)
+
+
+def send_email(name, to, subject, body, importance="Normal", run_after=None):
+    """Send an email, and when the mail connector cannot send it, post the same message to a Teams channel. A problem
+    alert that travels only by email is lost in exactly the outage it should report."""
+    teams = SETTINGS + "?['teams']"
+    return {
+        name: A.op(A.OUTLOOK, "SendEmailV2", {
+            "emailMessage/To": to, "emailMessage/Subject": subject, "emailMessage/Body": body,
+            "emailMessage/Importance": importance}, run_after),
+        name + "_to_Teams": A.op(A.TEAMS, "PostMessageToConversation", {
+            "poster": "Flow bot", "location": "Channel",
+            "body/recipient/groupId": f"@{teams}?['groupId']", "body/recipient/channelId": f"@{teams}?['channelId']",
+            "body/messageBody": f"@concat('<p><b>',{X.encode(subject[1:])},'</b></p><p>The email could not be sent, so "
+                                f"this is posted here instead.</p>',{body[1:]})"},
+            A.after(name, status=("Failed", "TimedOut"))),
+    }
+
+
+def integrity_audit(cfg):
+    """Every morning before the reports: read every table and every answer list and count what should never be
+    there. An email goes out only when something is found."""
+    unit, it = "items('For_each_unit')", "item()"
+    row_key = X.alert_key("trim(" + X.text(it + "?['Event ID']") + ")", X.text(it + "?['Rule ID']"),
+                          X.text(it + "?['Rule Name']"), X.sheet_time(it + "?['Alert Time']"))
+    parse_check = "startsWith(" + X.text(it + "?['Description']") + ",'[PARSE CHECK')"
+
+    def repeats(keys, run_after=None):
+        """Positions whose key was already seen earlier in the list. Only run when the list is not empty."""
+        return A.query(f"@range(0,length({keys}))", f"@contains(take({keys},item()),{keys}[item()])", run_after)
+
+    def found(step):
+        return f"length(coalesce(actions('{step}')?['outputs']?['body'],json('[]')))"
+
+    line = {"unit": f"@{unit}?['sheet']", "rows": "@length(body('Rows'))", "items": "@length(body('Items')?['value'])",
+            "duplicateRows": "@" + found("Repeated_rows"), "parseCheck": "@length(body('Parse_check_rows'))",
+            "noRule": "@length(body('Rows_without_a_rule'))", "badTime": "@length(body('Rows_with_a_bad_time'))",
+            "duplicateItems": "@" + found("Repeated_items")}
+    issues = (f"add(add(add({found('Repeated_rows')},length(body('Parse_check_rows'))),"
+              f"add(length(body('Rows_without_a_rule')),length(body('Rows_with_a_bad_time')))),{found('Repeated_items')})")
+    names = ["Unit", "Table rows", "Duplicate rows", "PARSE CHECK", "No rule", "Bad time", "List items",
+             "Duplicate items"]
+    cells = [X.encode(it + "?['unit']")] + [f"string({it}?['{k}'])" for k in (
+        "rows", "duplicateRows", "parseCheck", "noRule", "badTime", "items", "duplicateItems")]
+    body = ("concat('<p>',string(variables('Issues')),' issue(s) in the alert tables and answer lists.</p>',{table},"
+            "{head},join(body('Rows_html'),''),'</table><p>A duplicate is two rows with the same alert key. A PARSE "
+            "CHECK row is an email nobody could read by rule. Open the table or list, find the rows, and fix or "
+            "delete them by hand.</p>')").format(table=X.lit(TABLE), head=X.lit(header_html(names)))
+    actions = {
+        "Settings": settings(cfg),
+        "Init_Lines": A.var("Lines", "array", [], A.after("Settings")),
+        "Init_Issues": A.var("Issues", "integer", 0, A.after("Init_Lines")),
+        "For_each_unit": A.foreach("@" + SETTINGS + "?['units']", {
+            "List_rows": list_rows(cfg, f"@{unit}?['table']"),
+            "Rows": A.query("@coalesce(body('List_rows')?['value'],json('[]'))",
+                            "@not(empty(" + X.text(it + "?['Email Received']") + "))", A.after("List_rows")),
+            "Row_keys": A.select("@body('Rows')", "@" + row_key, A.after("Rows")),
+            "If_rows": A.cond("greater(length(body('Rows')),0)", {
+                "Repeated_rows": repeats("body('Row_keys')"),
+            }, run_after=A.after("Row_keys")),
+            "Parse_check_rows": A.query("@body('Rows')", "@" + parse_check, A.after("If_rows")),
+            "Rows_without_a_rule": A.query("@body('Rows')", "@and(empty(" + X.text(it + "?['Rule ID']") + "),not("
+                                           + parse_check + "))", A.after("Parse_check_rows")),
+            "Rows_with_a_bad_time": A.query("@body('Rows')", "@not(equals(length(" + X.alert_time(
+                X.sheet_time(it + "?['Alert Time']"), "''") + "),19))", A.after("Rows_without_a_rule")),
+            "Items": sp("GetItems", f"@{unit}?['answerList']", A.after("Rows_with_a_bad_time"), **{"$top": 5000}),
+            "Item_keys": A.select("@body('Items')?['value']", "@" + X.text(it + "?['AlertKey']"), A.after("Items")),
+            "If_items": A.cond("greater(length(body('Item_keys')),0)", {
+                "Repeated_items": repeats("body('Item_keys')"),
+            }, run_after=A.after("Item_keys")),
+            "Add_line": A.append("Lines", line, A.after("If_items")),
+            "Count_issues": A.increment("Issues", "@" + issues, A.after("Add_line")),
+        }, A.after("Init_Issues")),
+        "Rows_html": A.select("@variables('Lines')", "@" + row_html(cells), A.after("For_each_unit")),
+        "If_issues": A.cond("greater(variables('Issues'),0)", send_email(
+            "Send_audit", "@" + SETTINGS + "?['adminEmail']",
+            "@concat('Integrity audit | ',string(variables('Issues')),' issue(s)')", "@" + body, "High"),
+            run_after=A.after("Rows_html")),
+        **heartbeat("integrity-audit",
+                    "if(equals(actions('For_each_unit')?['status'],'Succeeded'),if(equals(variables('Issues'),0),'OK',"
+                    "'Problem'),'Failed')",
+                    "concat('Audited ',string(length(variables('Lines'))),' table(s) and list(s): ',"
+                    "string(variables('Issues')),' issue(s)')", ["If_issues"]),
+        "Result": A.compose({"issues": "@variables('Issues')", "lines": "@variables('Lines')"}, A.after("Health_write")),
+        "If_failed": fail_if("For_each_unit", ["Result"]),
+    }
+    trigger = {"Every_morning": {"type": "Recurrence", "recurrence": {
+        "frequency": "Day", "interval": 1, "schedule": {"hours": ["5"], "minutes": [40]}, "timeZone": cfg["timeZone"]}}}
     return A.definition(trigger, actions)
 
 
@@ -636,7 +722,7 @@ def shift_email(cfg):
 
 FLOWS = {"alert_intake": alert_intake, "backlog_check": backlog_check, "daily_report": daily_report,
          "answers_summary": answers_summary, "weekly_report": weekly_report, "shift_email": shift_email,
-         "health_check": health_check}
+         "integrity_audit": integrity_audit, "health_check": health_check}
 
 
 def build(cfg):

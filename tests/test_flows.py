@@ -55,7 +55,7 @@ class Scenarios(unittest.TestCase):
     def test_next_morning(self):
         m = scenarios.morning()
         self.assertEqual([m[k]["status"] for k in ("backlog", "report", "summary", "health")], ["Succeeded"] * 4)
-        self.assertEqual(sorted(scenarios.health(m["site"])), ["answers-summary", "backlog-check", "daily-report", "shift-email", "weekly-report"])
+        self.assertEqual(sorted(scenarios.health(m["site"])), ["answers-summary", "backlog-check", "daily-report", "integrity-audit", "shift-email", "weekly-report"])
 
     def test_sample_day(self):
         wb, results = scenarios.sample_day()

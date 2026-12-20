@@ -246,7 +246,12 @@ def run_action(name, a, ctx):
         elif opid == "HttpRequest":
             ctx["body"][name] = ctx["mailbox"].get(p["Uri"])
         elif opid == "SendEmailV2":
+            if ctx["mail_down"]:
+                raise ActionFailed("503 ServiceUnavailable: the mail service did not answer")
             ctx["sent"].append({k.split("/")[1]: v for k, v in p.items()})
+        elif opid == "PostMessageToConversation":
+            ctx["posted"].append({"team": p["body/recipient/groupId"], "channel": p["body/recipient/channelId"],
+                                  "message": p["body/messageBody"]})
         else:
             raise NotImplementedError(opid)
     elif t == "If":
@@ -275,15 +280,16 @@ def run_action(name, a, ctx):
     return "Succeeded"
 
 
-def run_flow(definition, workbook, trigger=None, mailbox=None, sharepoint=None, now="2026-03-02T12:00:00Z"):
-    """One run. Returns a dict: status, message, result (the flow's Result step), errors, sent emails and how many
-    actions ran."""
+def run_flow(definition, workbook, trigger=None, mailbox=None, sharepoint=None, now="2026-03-02T12:00:00Z",
+             mail_down=False):
+    """One run. Returns a dict: status, message, result (the flow's Result step), errors, sent emails, Teams posts
+    and how many actions ran. mail_down=True: every email send fails, as in a mail outage."""
     ctx = {"trigger": {"body": trigger or {}}, "variables": {}, "body": {}, "outputs": {}, "item": None, "items": {},
-           "errors": [], "actions": {}, "ran": {}, "sent": [], "workbook": workbook, "mailbox": mailbox, "sharepoint": sharepoint,
+           "errors": [], "actions": {}, "ran": {}, "sent": [], "posted": [], "mail_down": mail_down, "workbook": workbook, "mailbox": mailbox, "sharepoint": sharepoint,
            "now": now}
     try:
         status, message = run_scope(definition["actions"], ctx), ""
     except Terminated as e:
         status, message = e.status, e.message
     return {"status": status, "message": message, "result": ctx["outputs"].get("Result"), "errors": ctx["errors"],
-            "sent": ctx["sent"], "actions_run": sum(ctx["ran"].values())}
+            "sent": ctx["sent"], "posted": ctx["posted"], "actions_run": sum(ctx["ran"].values())}

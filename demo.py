@@ -115,18 +115,19 @@ def report_page(m):
          "counts the answers.", body)
 
 
-def monitoring_page(m, weekly):
-    sp, cfg = m["site"], scenarios.CONFIG
-    health_rows = list_table(sp.lists[cfg["healthList"]], ("Title", "LastRun", "Status", "Details"))
+def monitoring_page(m, weekly, audit, teams_post):
     full = weekly["sent"][-1]
+    post = ("<div class=\"mail\"><div class=\"mailhead\"><div><b>Posted by:</b> Flow bot</div><div><b>Channel:</b> "
+            + html.escape(teams_post["channel"]) + "</div></div><div class=\"mailbody\">" + teams_post["message"]
+            + "</div></div>")
     body = ("<div class=\"cols\"><div><h2>Weekly report: every unit by rule, for tuning</h2>" + email_box(full)
             + "<h2>Shift email at 23:00, sent even with nothing new</h2>" + email_box(m["shift_23"]["sent"][0])
-            + "</div><div><h2>Health check email</h2>" + email_box(m["health"]["sent"][0])
-            + "<h2>The list \"" + html.escape(cfg["healthList"]) + "\": one row per scheduled flow</h2>" + health_rows
+            + "</div><div><h2>Integrity audit email, sent only when something is found</h2>"
+            + email_box(audit["sent"][0]) + "<h2>Health check, posted to Teams because email was down</h2>" + post
             + "</div></div>")
-    page("4_weekly_shift_and_health.html", "Weekly report, shift email and health check", "Each scheduled flow writes "
-         "a row about its last run. The health check reads those rows and sends one email. Here the daily report had "
-         "a problem: one unit has nobody on the recipients list.", body)
+    page("4_weekly_shift_audit_and_health.html", "Weekly report, shift email, integrity audit and health check",
+         "Each scheduled flow writes a row about its last run, and the health check reports on all of them. The "
+         "problem messages go to a Teams channel when the mail service cannot send them.", body)
 
 
 def main():
@@ -139,11 +140,14 @@ def main():
     checks_page(built, done, static_problems)
     sample_day_page(wb, results)
     report_page(morning)
-    # the health list is drawn as it stood that morning, before the Sunday run adds to it
-    site_then = copy.deepcopy(morning["site"])
-    weekly = scenarios.run_flow(built["weekly_report"], morning["workbook"], sharepoint=morning["site"],
+    weekly = scenarios.run_flow(built["weekly_report"], morning["workbook"], sharepoint=copy.deepcopy(morning["site"]),
                                 now="2026-03-08T20:00:00Z")
-    monitoring_page({**morning, "site": site_then}, weekly)
+    # the same morning with four things planted that should not be there, then a mail outage
+    wb, sp = scenarios.planted()
+    audit = scenarios.run_flow(built["integrity_audit"], wb, sharepoint=sp, now="2026-03-04T05:40:00Z")
+    down = scenarios.run_flow(built["health_check"], morning["workbook"], sharepoint=morning["site"],
+                              now="2026-03-03T07:30:00Z", mail_down=True)
+    monitoring_page(morning, weekly, audit, down["posted"][0])
     bad = sum(not c["ok"] for s in done for c in s.checks) + len(static_problems)
     print(f"{len(done)} scenarios, {sum(len(s.checks) for s in done)} checks, {bad} problems. Pages are in demo_output/")
     return 1 if bad else 0

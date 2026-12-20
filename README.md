@@ -8,7 +8,7 @@ Power Automate flows that turn alert emails into spreadsheet rows, report them t
 
 **The problem.** A SIEM emailed each High or Critical alert to a shared mailbox. People needed those alerts as rows in an Excel workbook, one table per unit, so each unit could work its own list. A flow that gets this wrong either loses an alert or writes it twice. Each unit also had to answer for its alerts, and someone had to see who had answered and whether the flows themselves were still running.
 
-**What was built.** Seven flows, written as Python that produces the flow definitions:
+**What was built.** Eight flows, written as Python that produces the flow definitions:
 
 - **Alert intake** runs for every new email. It reads the results table in the email, keeps the High and Critical lines, and adds one row per alert to the right table.
 - **Backlog check** runs every two hours. It reads the mailbox again, works out the rows the same way, and adds any row that is missing. It covers an intake run that failed or never started.
@@ -16,11 +16,14 @@ Power Automate flows that turn alert emails into spreadsheet rows, report them t
 - **Answers summary** runs every morning. It emails the team that owns the alerts how many each unit has answered and where the oldest open one is.
 - **Weekly report** runs every Sunday evening. It counts the week's alerts by rule and by answer. Each unit gets its own rules, and the owning team gets every unit's, to find rules that are mostly false positives and need tuning.
 - **Shift email** runs at 15:00 and 23:00. It sends the team on shift every alert that is new since the last shift email, from every unit. It is sent even when nothing is new.
+- **Integrity audit** runs every morning before the reports. It reads every table and answer list and counts duplicates, rows nobody could read, rows with no rule, and times that are not times. It emails only when it finds something.
 - **Health check** runs every morning. Each scheduled flow writes one row about its last run in a flow health list. The health check reads those rows and sends one email that says whether every flow ran on time and how it ended.
+
+The problem messages (backlog check, integrity audit, health check) are posted to a Teams channel when the mail connector cannot send them.
 
 Around them is the tooling that made the flows safe to change: an offline evaluator for the expression language, an engine that runs a definition against a fake mailbox, a fake workbook and fake SharePoint lists, and static checks for mistakes the platform refuses or fails on.
 
-**The result.** In this repository: 7 flow definitions with 203 actions, 35 unit tests, and 91 scenario checks, all passing. A change is built and proven on a laptop in under a minute, with no access to a mailbox, a workbook or a SharePoint site.
+**The result.** In this repository: 8 flow definitions with 235 actions, 35 unit tests, and 104 scenario checks, all passing. A change is built and proven on a laptop in under a minute, with no access to a mailbox, a workbook or a SharePoint site.
 
 ## Status
 
@@ -38,6 +41,7 @@ An existing flow copied alert emails from a shared mailbox into a workbook, and 
 - Excel Online (Business) connector, for the workbook tables
 - Office 365 Outlook connector, for the shared mailbox and the emails the flows send
 - SharePoint connector, for the recipients list, the answer lists and the flow health list
+- Microsoft Teams connector, for problem messages when email is down
 - `unittest`, for the tests
 - A SIEM as the source of the alert emails (not part of this repository)
 
@@ -72,13 +76,19 @@ flowchart TD
     WR --> WE[Emails: alerts by rule and answer, per unit and for all units]
     K --> SH[Shift email: 15:00 and 23:00]
     SH --> SE[Email: alerts new since the last shift email]
+    K --> IA[Integrity audit: every morning]
+    T --> IA
+    IA --> IE[Email only when duplicates or unreadable rows are found]
     L --> X[(Flow health list)]
     R --> X
     V --> X
     WR --> X
     SH --> X
+    IA --> X
     X --> Y[Health check: every morning]
     Y --> Z[Email: OK, PROBLEM, LATE or NOT RUN per flow]
+    Z -. email cannot be sent .-> TM[Post to a Teams channel]
+    IE -. email cannot be sent .-> TM
 ```
 
 ## Steps taken
@@ -97,7 +107,9 @@ flowchart TD
 12. **Send the shift email even when it is empty.** The team on shift is told what is new twice a day. An empty email still goes out, so a missing email means the flow has a problem, not that the day was quiet.
 13. **Make every scheduled flow report on itself.** The last steps of each scheduled flow write one row to a flow health list: when it ran, how it ended, and what it did. Those steps run whatever happened before them.
 14. **Check the flows from outside.** A flow that stopped running cannot report that it stopped. The health check compares each flow's row with how recent it should be, so a missing or old row shows as NOT RUN or LATE.
-15. **Check what the platform checks.** `flowkit/lint.py` and `flowkit/runafter_check.py` catch mistakes that pass an import and fail later, or that the platform refuses when the flow is saved.
+15. **Audit the data, not only the runs.** A flow can succeed and still leave a duplicate row behind. The integrity audit reads what is actually in the tables and lists each morning and counts what should never be there. It stays silent on a clean day.
+16. **Give problem messages a second way out.** The flows report problems by email. In a mail outage that is the one thing they cannot do. Each problem email has a step that runs only when the send fails and posts the same message to a Teams channel.
+17. **Check what the platform checks.** `flowkit/lint.py` and `flowkit/runafter_check.py` catch mistakes that pass an import and fail later, or that the platform refuses when the flow is saved.
 
 ## Problems found and how they were fixed
 
@@ -114,6 +126,8 @@ flowchart TD
 | An intake run can fail when the workbook is busy, and that alert was then missing. | Spreadsheet steps retry, and the backlog check adds the row on its next run. |
 | A run whose failure was handled by later steps ends as Succeeded. Once the health steps ran after a failed step, a failed report looked fine in the run history. | After the health row is written, the flow checks the main step's status and ends the run as Failed when it did not succeed. |
 | A flow that is switched off or stuck sends no error. Nobody would know. | The health check judges each flow by the age of its row, so silence shows up as LATE or NOT RUN. |
+| Problem emails went through the same mail connector as everything else, so a mail outage also silenced the alerts about it. | A Teams post runs after each problem email, only when the send failed or timed out. The run still ends Failed, so the outage is visible in the run history too. |
+| A run can succeed and still leave a duplicate row behind, and nothing reported it. | The integrity audit counts them from the tables and lists themselves and emails the counts per unit. |
 | Alert text can contain `&`, `<` and `>`, which breaks or changes an HTML email. | `encode()` makes text safe before it goes into an email body. The scenario checks an alert with `&` in it. |
 
 ## Screenshots
@@ -130,9 +144,9 @@ flowchart TD
 
 ![Daily report, answer lists and answers summary](screenshots/3_report_and_answers.png)
 
-**4. Weekly report, shift email and health check.** The three emails, and the flow health list the health check reads.
+**4. Weekly report, shift email, integrity audit and health check.** The weekly and shift emails, the audit email after four problems were planted, and the health check posted to Teams during a mail outage.
 
-![Weekly report, shift email and health check](screenshots/4_weekly_shift_and_health.png)
+![Weekly report, shift email, integrity audit and health check](screenshots/4_weekly_shift_audit_and_health.png)
 
 This is a cleaned demonstration version of the project. Product and vendor names have been generalized. All data, names, IP addresses, and threat information shown here are randomly generated. Nothing in this repository comes from a real organization, environment, or intelligence source.
 
@@ -157,11 +171,11 @@ To build with your own settings, copy `config.example.json` to `config.json`, fi
 
 | Path | What it is |
 |---|---|
-| `build_flows.py` | Builds the seven flow definitions from a config file. |
+| `build_flows.py` | Builds the eight flow definitions from a config file. |
 | `flowkit/expressions.py` | The expressions that read an alert email. |
 | `flowkit/actions.py` | Helpers that write action JSON. |
 | `flowkit/wdl.py` | Offline evaluator for the expression language. |
-| `flowkit/engine.py` | Runs a definition against a fake mailbox, workbook and SharePoint lists. |
+| `flowkit/engine.py` | Runs a definition against a fake mailbox, workbook, SharePoint lists and Teams channel. |
 | `flowkit/lint.py`, `flowkit/runafter_check.py` | Static checks. |
 | `scenarios.py`, `tests/` | Scenarios and unit tests. |
 | `sample_data/` | Sample config and made-up emails. |
@@ -179,8 +193,10 @@ To build with your own settings, copy `config.example.json` to `config.json`, fi
 - **First unit wins.** An email that names two units goes to the first one in the config.
 - **A slow run can still write a duplicate.** Alert intake reads the table and then adds its rows. If a run stalls between those two steps for longer than the backlog check's 30 minutes, both can add the same alert. A next step is to read the table again just before adding when a run has taken too long.
 - **Time zones.** The evaluator knows UTC and four US time zones.
+- **The audit finds, it does not fix.** It counts problems per unit and leaves the fixing to a person.
+- **Teams is only a fallback.** A post is made only when an email send fails. The report emails to the units have no fallback.
 - **Grouping is simple.** The weekly report groups by rule ID only. A row with no rule ID, such as a PARSE CHECK row, shows as a blank rule.
-- **Next:** a setup flow for the lists and their permissions, and a daily check that the tables hold no duplicates.
+- **Next:** a setup flow for the lists and their permissions.
 
 ## License
 

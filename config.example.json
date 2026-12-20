@@ -4,6 +4,7 @@
   "adminEmail": "",
   "reportTo": "",
   "shiftTo": "",
+  "teams": {"groupId": "", "channelId": ""},
   "site": "",
   "recipientsList": "",
   "healthList": "",
@@ -22,6 +23,7 @@
     {"key": "daily-report", "name": "Daily report", "maxAgeHours": 25},
     {"key": "answers-summary", "name": "Answers summary", "maxAgeHours": 25},
     {"key": "weekly-report", "name": "Weekly report", "maxAgeHours": 170},
-    {"key": "shift-email", "name": "Shift email", "maxAgeHours": 17}
+    {"key": "shift-email", "name": "Shift email", "maxAgeHours": 17},
+    {"key": "integrity-audit", "name": "Integrity audit", "maxAgeHours": 25}
   ]
 }
