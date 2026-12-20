@@ -1,0 +1,29 @@
+{
+  "timeZone": "UTC",
+  "mailApiBase": "https://api.example.com/v1.0",
+  "adminEmail": "flow.admin@example.org",
+  "reportTo": "soc.team@example.org",
+  "shiftTo": "soc.shift@example.org",
+  "site": "https://sharepoint.example.com/sites/alert-desk",
+  "recipientsList": "Alert Recipients",
+  "healthList": "Flow Health",
+  "lookbackHours": 6,
+  "minimumAgeMinutes": 30,
+  "workbook": {
+    "source": "me",
+    "drive": "sample-drive-id",
+    "file": "sample-workbook-id"
+  },
+  "units": [
+    {"key": "north plant", "sheet": "North Plant", "table": "NorthPlantAlerts", "answerList": "Alert Answers - North Plant"},
+    {"key": "east works", "sheet": "East Works", "table": "EastWorksAlerts", "answerList": "Alert Answers - East Works"},
+    {"key": "harbor depot", "sheet": "Harbor Depot", "table": "HarborDepotAlerts", "answerList": "Alert Answers - Harbor Depot"}
+  ],
+  "monitoring": [
+    {"key": "backlog-check", "name": "Backlog check (every 2 hours)", "maxAgeHours": 3},
+    {"key": "daily-report", "name": "Daily report (07:05)", "maxAgeHours": 25},
+    {"key": "answers-summary", "name": "Answers summary (07:20)", "maxAgeHours": 25},
+    {"key": "weekly-report", "name": "Weekly report (Sunday 20:00)", "maxAgeHours": 170},
+    {"key": "shift-email", "name": "Shift email (15:00 and 23:00)", "maxAgeHours": 17}
+  ]
+}

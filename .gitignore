@@ -1,0 +1,20 @@
+# local settings: never commit a real config
+config.json
+*.local.json
+.env
+.env.*
+
+# generated
+build/
+demo_output/
+__pycache__/
+*.pyc
+
+# things that must never be added
+*.log
+*.db
+*.sqlite
+*.xlsx
+*.zip
+*.eml
+*.msg
